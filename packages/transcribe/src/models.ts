@@ -394,14 +394,14 @@ async function saveVerified(
         await reader.cancel().catch(() => undefined);
         throw new DownloadTooLargeError(label, maxBytes);
       }
-      hash.update(value);
       try {
-        await fh.write(value);
+        await writeAll(fh, value, dest);
       } catch (err) {
         // A disk error is not a dropped connection: say what really failed.
         await reader.cancel().catch(() => undefined);
         throw new ModelWriteError(label, dest, err);
       }
+      hash.update(value);
       onBytes?.(value.byteLength);
     }
   } catch (err) {
@@ -413,6 +413,19 @@ async function saveVerified(
     await fh.close();
   }
   if (hash.digest("hex") !== sha256.toLowerCase()) throw new ChecksumError(label);
+}
+
+/** Write every byte of `chunk` to `fh`, retrying partial writes until complete. */
+async function writeAll(fh: FileHandle, chunk: Uint8Array, dest: string): Promise<void> {
+  let written = 0;
+  while (written < chunk.byteLength) {
+    const slice = written === 0 ? chunk : chunk.subarray(written);
+    const { bytesWritten } = await fh.write(slice);
+    if (bytesWritten <= 0) {
+      throw new Error(`Short write to ${dest}: wrote 0 of ${slice.byteLength} bytes`);
+    }
+    written += bytesWritten;
+  }
 }
 
 /** Staging folders a `downloadModel` call in this process is using right now. */

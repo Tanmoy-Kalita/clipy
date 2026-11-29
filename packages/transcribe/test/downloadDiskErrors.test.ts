@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeServer, tempDir, type FakeServer } from "./helpers.js";
 
-// Make the next file opened for writing fail like a full disk, either on open or on write.
-const disk = vi.hoisted(() => ({ fail: null as null | "open" | "write" }));
+// Make the next file opened for writing fail or perform partial/zero-byte writes.
+const disk = vi.hoisted(() => ({ fail: null as null | "open" | "write" | "partial" | "zero" }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
@@ -18,6 +19,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         fh.write = (async () => {
           throw enospc();
         }) as typeof fh.write;
+      } else if (disk.fail === "partial") {
+        const realWrite = fh.write.bind(fh);
+        fh.write = (async (buf: Uint8Array, ...rest: unknown[]) => {
+          if (rest.length === 0 && buf.byteLength > 1) {
+            return realWrite(buf.subarray(0, Math.ceil(buf.byteLength / 2)));
+          }
+          return (realWrite as (...a: unknown[]) => ReturnType<typeof fh.write>)(buf, ...rest);
+        }) as typeof fh.write;
+      } else if (disk.fail === "zero") {
+        fh.write = (async (buf: Uint8Array) => ({ bytesWritten: 0, buffer: buf })) as typeof fh.write;
       }
       return fh;
     },
@@ -27,7 +38,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const { downloadVerified, ModelWriteError } = await import("../src/models.js");
 
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
-const body = Buffer.alloc(4096, 7);
+const body = Buffer.from(Array.from({ length: 4096 }, (_, i) => i % 251));
 let server: FakeServer;
 
 beforeEach(async () => {
@@ -55,5 +66,29 @@ describe("downloadVerified when the disk fails", () => {
   it("still downloads normally when the disk is fine", async () => {
     const dest = join(tempDir(), "model.bin");
     await expect(downloadVerified(`${server.url}/model.bin`, dest, sha(body), "Test model")).resolves.toBeUndefined();
+  });
+
+  it("writes the entire chunk when FileHandle.write performs partial writes", async () => {
+    disk.fail = "partial";
+    const dest = join(tempDir(), "model.bin");
+    let reported = 0;
+    await expect(
+      downloadVerified(`${server.url}/model.bin`, dest, sha(body), "Test model", undefined, (n) => {
+        reported += n;
+      }),
+    ).resolves.toBeUndefined();
+    expect(reported).toBe(body.length);
+    expect(await readFile(dest)).toEqual(body);
+  });
+
+  it("fails with ModelWriteError instead of hanging when FileHandle.write writes 0 bytes", async () => {
+    disk.fail = "zero";
+    const dest = join(tempDir(), "model.bin");
+    let reported = 0;
+    const result = downloadVerified(`${server.url}/model.bin`, dest, sha(body), "Test model", undefined, (n) => {
+      reported += n;
+    });
+    await expect(result).rejects.toBeInstanceOf(ModelWriteError);
+    expect(reported).toBe(0);
   });
 });
