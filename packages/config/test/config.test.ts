@@ -258,6 +258,19 @@ describe("transcription presets", () => {
     }
   });
 
+  it("rejects non-http/https CLIPY_TRANSCRIBE_BASE_URL values", () => {
+    for (const baseUrl of ["not-a-url", "ftp://example.com/v1", "file:///etc/passwd"]) {
+      const error = errorOf(() =>
+        loadConfig({
+          ...env,
+          CLIPY_TRANSCRIBE_BASE_URL: baseUrl,
+          CLIPY_TRANSCRIBE_MODEL: "whisper-1",
+        }),
+      );
+      expect(error.message, baseUrl).toContain("http:// or https://");
+    }
+  });
+
   it("picks the multilingual local model", () => {
     saveConfig({ transcription: { kind: "local", model: "multilingual" } }, env);
     expect(loadConfig(env).transcription).toEqual({ kind: "local", model: "multilingual" });
